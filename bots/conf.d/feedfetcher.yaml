@@ -1,7 +1,9 @@
 # FeedFetcher - RSS/Atom feed fetcher for Google products
 # https://developers.google.com/crawling/docs/crawlers-fetchers/feedfetcher
 kind: SearchEngine
+category: search_engine
 name: feedfetcher
+vendor: "Google"
 parser: google
 ua: "FeedFetcher"
 urls:

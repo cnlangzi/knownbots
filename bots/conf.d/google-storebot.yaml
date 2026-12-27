@@ -2,11 +2,14 @@
 # https://developers.cloudflare.com/bots/concepts/bot/verified-bots/
 # https://developers.google.com/crawling/docs/crawlers-fetchers/google-common-crawlers#google-storebot
 kind: SEO
+category: search_engine
 name: google-storebot
-ua: "GoogleStoreBot"
+vendor: "Google"
+ua: "Storebot-Google"
 parser: google
 urls:
   - "https://developers.google.com/static/search/apis/ipranges/googlebot.json"
 domains:
   - "google.com"
   - "googlebot.com"
+rdns: false

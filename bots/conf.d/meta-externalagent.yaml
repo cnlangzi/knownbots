@@ -1,10 +1,13 @@
 # Meta AI/Facebook crawler
-# https://developers.cloudflare.com/bots/concepts/bot/verified-bots/
+# https://developers.facebook.com/docs/sharing/webmasters/crawler/
 kind: AITraining
+category: ai_bot
 name: meta-externalagent
-ua: "Meta-ExternalAgent"
+vendor: "Meta"
+ua: "meta-externalagent"
 rdns: true
 domains:
   - "fbsv.net"
   - "tfbnw.net"
   - "facebook.com"
+sample: "66.220.149.112"

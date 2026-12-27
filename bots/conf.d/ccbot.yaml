@@ -1,0 +1,15 @@
+# CCBot - Common Crawl
+# https://commoncrawl.org/faq
+# IP list uses Google-style ipv4Prefix fields.
+kind: AITraining
+category: ai_bot
+name: ccbot
+vendor: "CommonCrawl"
+parser: google
+ua: "CCBot"
+urls:
+  - "https://index.commoncrawl.org/ccbot.json"
+rdns: true
+domains:
+  - "commoncrawl.org"
+sample: "3.41.188.33"

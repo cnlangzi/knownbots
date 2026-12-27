@@ -1,8 +1,11 @@
 # Majestic SEO crawler
-# https://developers.cloudflare.com/bots/concepts/bot/verified-bots/
+# https://mj12bot.com/
 kind: SEO
+category: search_engine
 name: mj12bot
-ua: "MJ12Bot"
+vendor: "Majestic"
+ua: "MJ12bot"
 rdns: true
 domains:
   - "mj12bot.com"
+sample: "195.191.219.132"

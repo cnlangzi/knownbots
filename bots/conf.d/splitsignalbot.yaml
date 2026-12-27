@@ -1,0 +1,12 @@
+# Semrush SplitSignal crawler
+# Official UA: SplitSignalBot
+# https://www.semrush.com/bot.html
+kind: SEO
+category: search_engine
+name: splitsignalbot
+vendor: "Semrush"
+ua: "SplitSignalBot"
+rdns: true
+domains:
+  - "semrush.com"
+sample: "85.208.98.48"

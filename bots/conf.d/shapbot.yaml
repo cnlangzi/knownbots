@@ -1,0 +1,11 @@
+# ShapBot - Parallel Web Systems crawler that builds and maintains its search index
+# https://parallel.ai/parallel-web-systems-bots
+# JSON format: https://docs.parallel.ai/resources/shapbot.json
+kind: SearchEngine
+category: search_engine
+name: shapbot
+vendor: "Parallel"
+parser: google
+ua: "ShapBot"
+urls:
+  - "https://docs.parallel.ai/resources/shapbot.json"

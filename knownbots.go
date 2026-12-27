@@ -2,16 +2,7 @@
 package knownbots
 
 import (
-	"bufio"
-	"fmt"
-	"log"
-	"net/http"
-	"net/netip"
-	"os"
-	"path/filepath"
 	"strings"
-
-	"github.com/cnlangzi/knownbots/parser"
 )
 
 // EnableLog controls whether knownbots outputs log messages.
@@ -20,33 +11,52 @@ import (
 var EnableLog = true
 
 // matchDomain checks if the hostname matches any of the given domains.
+//
+// DNS names are case-insensitive, so the comparison is too: a hostname that
+// differs from the domain in its case still matches. A hostname that ends
+// with the domain has to sit on a dot boundary, so that "evil-googlebot.com"
+// does not match the domain "googlebot.com".
 func matchDomain(hostname string, domains []string) bool {
+	host := strings.TrimRight(hostname, ".")
+
 	for _, domain := range domains {
-		if hostname == domain || strings.HasSuffix(hostname, "."+domain) {
+		d := strings.TrimRight(domain, ".")
+		if d == "" {
+			continue
+		}
+
+		if strings.EqualFold(host, d) {
+			return true
+		}
+
+		// The hostname has to end with the domain, and the character in front
+		// of it has to be a dot.
+		if len(host) > len(d) && host[len(host)-len(d)-1] == '.' && strings.EqualFold(host[len(host)-len(d):], d) {
 			return true
 		}
 	}
+
 	return false
 }
 
 // containsWord checks if word appears in text as a standalone word.
+//
+// The word has to sit on a word boundary: an alphanumeric character in front
+// of it or behind it disqualifies the match, a hyphen does not.
 func containsWord(text, word string) bool {
 	if word == "" {
 		return false
 	}
 
 	idx := 0
-	for idx < len(text) {
+	for idx+len(word) <= len(text) {
 		i := strings.Index(text[idx:], word)
 		if i == -1 {
 			break
 		}
 
 		pos := idx + i
-		beforeOK := pos == 0 || !isAlphaNumeric(text[pos-1])
-		afterOK := pos+len(word) == len(text) || !isAlphaNumeric(text[pos+len(word)])
-
-		if beforeOK && afterOK {
+		if markerAt(text, pos, word) {
 			return true
 		}
 
@@ -54,6 +64,28 @@ func containsWord(text, word string) bool {
 	}
 
 	return false
+}
+
+// markerAt reports whether the marker sits at the given position of the text,
+// on a word boundary.
+//
+// The boundary is the rule of the marker matching: an alphanumeric character
+// disqualifies the match, everything else — a hyphen, a dot, a bracket —
+// does not. "AdsBot-Google-Mobile" therefore holds the word "AdsBot", while
+// "MyGooglebot" does not hold the word "Googlebot".
+func markerAt(text string, pos int, marker string) bool {
+	if marker == "" || pos < 0 || pos+len(marker) > len(text) {
+		return false
+	}
+
+	if text[pos:pos+len(marker)] != marker {
+		return false
+	}
+
+	beforeOK := pos == 0 || !isAlphaNumeric(text[pos-1])
+	afterOK := pos+len(marker) == len(text) || !isAlphaNumeric(text[pos+len(marker)])
+
+	return beforeOK && afterOK
 }
 
 // isAlphaNumeric checks if a byte is alphanumeric.
@@ -73,75 +105,4 @@ func splitTwo(s string) (string, string) {
 		}
 	}
 	return "", ""
-}
-
-// downloadIPs fetches IP ranges from URLs and parses using the bot's registered parser.
-func downloadIPs(httpClient *http.Client, bot *Bot) []netip.Prefix {
-	var allPrefixes []netip.Prefix
-	p := parser.Get(bot.Parser)
-
-	for _, url := range bot.URLs {
-		prefixes := fetchAndParse(httpClient, p, url)
-		allPrefixes = append(allPrefixes, prefixes...)
-	}
-	return allPrefixes
-}
-
-// fetchAndParse fetches IP ranges from a single URL and parses them.
-func fetchAndParse(httpClient *http.Client, p parser.Parser, url string) []netip.Prefix {
-	resp, err := httpClient.Get(url)
-	if err != nil {
-		return nil
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil
-	}
-
-	prefixes, err := p.Parse(resp.Body)
-	if err != nil {
-		if EnableLog {
-			log.Printf("[knownbots] failed to parse IPs from %s: %v", url, err)
-		}
-		return nil
-	}
-	return prefixes
-}
-
-// writeIPs persists IP ranges to file (failure is OK).
-func writeIPs(path string, prefixes []netip.Prefix) {
-	err := os.MkdirAll(filepath.Dir(path), 0755)
-	if err != nil {
-		return
-	}
-	f, err := os.Create(path)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-
-	w := bufio.NewWriter(f)
-	for _, prefix := range prefixes {
-		if _, err := fmt.Fprintln(w, prefix.String()); err != nil {
-			return
-		}
-	}
-	w.Flush()
-}
-
-// buildUAIndex creates a byte-level index mapping first characters to bot candidates.
-func buildUAIndex(bots []*Bot) map[byte][]*Bot {
-	index := make(map[byte][]*Bot, 26)
-
-	for _, bot := range bots {
-		if bot.UA == "" {
-			continue
-		}
-
-		firstChar := bot.UA[0]
-		index[firstChar] = append(index[firstChar], bot)
-	}
-
-	return index
 }

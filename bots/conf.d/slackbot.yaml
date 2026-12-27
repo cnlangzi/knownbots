@@ -1,0 +1,10 @@
+# Slackbot - Slack link preview unfurler
+kind: SocialMedia
+category: social
+name: slackbot
+vendor: "Slack"
+ua: "Slackbot"
+rdns: true
+domains:
+  - "slack.com"
+  - "slack-bots.com"

@@ -2,7 +2,9 @@
 # https://support.apple.com/en-us/HT204683
 # JSON format: https://search.apple.com/applebot.json
 kind: SearchEngine
+category: search_engine
 name: applebot
+vendor: "Apple"
 parser: google
 ua: "Applebot"
 urls:

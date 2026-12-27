@@ -3,10 +3,11 @@ package knownbots
 import (
 	"context"
 	"fmt"
-	"net/http"
+	"log"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -17,25 +18,12 @@ import (
 const (
 	FailLRULimit      = 1000
 	SchedulerInterval = 24 * time.Hour
+	// refreshConcurrency is the number of published lists that are downloaded
+	// at the same time.
+	refreshConcurrency = 8
+	// closeTimeout bounds the wait of Close for the scheduler.
+	closeTimeout = 2 * time.Second
 )
-
-// ResultStatus represents the verification result status.
-type ResultStatus int
-
-const (
-	StatusVerified ResultStatus = 1 // IP verified successfully
-	StatusPending  ResultStatus = 2 // RDNS network error, can retry
-	StatusFailed   ResultStatus = 3 // IP not matched, suspected fake bot
-	StatusUnknown  ResultStatus = 0 // Not a bot (normal browser)
-)
-
-// Result represents the verification result.
-type Result struct {
-	BotName string       `json:"bot_name"`
-	BotKind BotKind      `json:"bot_kind"`
-	IsBot   bool         `json:"is_bot"`
-	Status  ResultStatus `json:"status"`
-}
 
 // Validator is the core bot verification engine.
 type Validator struct {
@@ -46,6 +34,16 @@ type Validator struct {
 	cancel     context.CancelFunc
 	failLimit  int
 	classifyUA bool
+	// pool runs the reverse lookups off the request path.
+	pool *rdnsPool
+	// resolver is the seam through which the reverse lookups reach the
+	// network. The tests of the package replace it with a stub.
+	resolver atomic.Pointer[resolver]
+	// dropped counts the reverse lookups that were dropped because the queue
+	// was full.
+	dropped atomic.Uint64
+	// scheduler waits for the background refresh to end.
+	scheduler sync.WaitGroup
 }
 
 // getBots returns the current bots slice atomically.
@@ -58,6 +56,24 @@ func (v *Validator) setBots(bots []*Bot) {
 	uaIndex := buildUAIndex(bots)
 	v.bots.Store(&bots)
 	v.uaIndex.Store(&uaIndex)
+}
+
+// botByName returns the bot of the registry that carries the name.
+func (v *Validator) botByName(name string) *Bot {
+	for _, bot := range v.getBots() {
+		if bot.Name == name {
+			return bot
+		}
+	}
+	return nil
+}
+
+// resolverInstance returns the resolver the reverse lookups use.
+func (v *Validator) resolverInstance() resolver {
+	if r := v.resolver.Load(); r != nil {
+		return *r
+	}
+	return defaultResolver
 }
 
 // New creates a new Validator instance with background scheduler.
@@ -98,55 +114,27 @@ func New(opts ...Option) (*Validator, error) {
 		cancel:     cancel,
 		failLimit:  cfg.FailLimit,
 		classifyUA: cfg.ClassifyUA,
+		pool:       newRDNSPool(),
 	}
 	v.setBots(bots)
 
-	go v.startScheduler(ctx)
+	v.scheduler.Add(1)
+	go func() {
+		defer v.scheduler.Done()
+		v.startScheduler(ctx)
+	}()
+
+	v.pool.start(ctx, v)
 
 	return v, nil
-}
-
-// startScheduler runs background tasks:
-//   - refreshIPs: download and update IP ranges from official URLs
-//   - pruneCaches: verify and clean up cached RDNS entries
-//   - persistCaches: write valid cache entries to persistent storage
-func (v *Validator) startScheduler(ctx context.Context) {
-	httpClient := &http.Client{Timeout: 30 * time.Second}
-	ticker := time.NewTicker(SchedulerInterval)
-	defer ticker.Stop()
-
-	// Run immediately on start
-	v.runScheduler(httpClient)
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			v.runScheduler(httpClient)
-		}
-	}
-}
-
-func (v *Validator) runScheduler(httpClient *http.Client) {
-	bots := v.getBots()
-
-	for _, bot := range bots {
-		// Update IP ranges
-		bot.refreshIPs(httpClient, v.root)
-		// Update ASN data  with ASN configured
-		bot.refreshASN(v.asnStore)
-		// Prune and persist RDNS caches
-		bot.refreshRDNS()
-	}
 }
 
 // Validate verifies if the given UserAgent and IP belong to a known bot.
 // By default (classifyUA disabled), unknown UAs return IsBot=false for performance.
 // When WithClassifyUA() enabled:
 //   - IsBot: true if UA matches a known bot or is suspicious, false if it's a legitimate browser
-//   - IsVerified: true if the IP is verified for the bot
-//   - Status: verified (bot confirmed), failed (bot suspected, IP not verified), or unknown
+//   - Status: verified (bot confirmed), failed (bot suspected, IP not verified), pending (the
+//     reverse DNS of the address is looked up in the background), or unknown
 func (v *Validator) Validate(ua, ip string) Result {
 	// Step 1: Check if UA matches any known bot (claims to be a known bot)
 	if bot := v.findBotByUA(ua); bot != nil {
@@ -193,12 +181,15 @@ func (v *Validator) verifyIP(bot *Bot, ipStr string) Result {
 		}
 	}
 
-	// RDNS verification (50-200ms cold, ~450ns cached)
+	// RDNS verification (the lookup runs in the background, never here)
 	if bot.RDNS && bot.rdns != nil {
 		switch bot.VerifyRDNS(ipStr) {
 		case StatusVerified:
 			return Result{BotName: bot.Name, BotKind: bot.Kind, Status: StatusVerified, IsBot: true}
 		case StatusPending:
+			// The cache is cold: the lookup is queued for the background pool
+			// and this request fails closed.
+			v.enqueueRDNS(bot, ipStr)
 			return Result{BotName: bot.Name, BotKind: bot.Kind, Status: StatusPending, IsBot: true}
 		default:
 			return Result{BotName: bot.Name, BotKind: bot.Kind, Status: StatusFailed, IsBot: true}
@@ -209,33 +200,44 @@ func (v *Validator) verifyIP(bot *Bot, ipStr string) Result {
 	return Result{BotName: bot.Name, BotKind: bot.Kind, Status: StatusFailed, IsBot: true}
 }
 
-// findBotByUA finds a bot by matching the UserAgent marker.
-// Uses byte-level index for fast lookup, then validates with word boundary matching.
-func (v *Validator) findBotByUA(ua string) *Bot {
-	if len(ua) == 0 {
-		return nil
+// enqueueRDNS queues the reverse lookup of an address for the background pool.
+//
+// The queue is bounded: a lookup that does not fit in it is dropped, the
+// request stays "pending" and a later request retries the lookup.
+func (v *Validator) enqueueRDNS(bot *Bot, ip string) {
+	if v.pool == nil {
+		return
 	}
 
-	index := v.uaIndex.Load()
-
-	for i := 0; i < len(ua); i++ {
-		candidates := (*index)[ua[i]]
-		if len(candidates) == 0 {
-			continue
-		}
-
-		for _, bot := range candidates {
-			if containsWord(ua, bot.UA) {
-				return bot
-			}
-		}
+	if !v.pool.enqueue(rdnsJob{botName: bot.Name, ip: ip}) {
+		overflowWarn(v.dropped.Add(1))
 	}
-
-	return nil
 }
 
-// Close stops the scheduler.
+// Close stops the scheduler and the pool of the reverse lookups.
+//
+// The scheduler is waited for, so that no download writes into the cache
+// directories any more once the call returns. The wait is bounded: a vendor
+// that does not answer must not hold the host in its closing.
 func (v *Validator) Close() error {
 	v.cancel()
+
+	stopped := make(chan struct{})
+	go func() {
+		v.scheduler.Wait()
+		close(stopped)
+	}()
+
+	select {
+	case <-stopped:
+	case <-time.After(closeTimeout):
+		if EnableLog {
+			log.Printf("[knownbots] the scheduler did not stop within %s", closeTimeout)
+		}
+	}
+
+	if v.pool != nil {
+		v.pool.stop()
+	}
 	return nil
 }

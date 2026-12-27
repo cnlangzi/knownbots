@@ -1,9 +1,12 @@
 # Pinterest bot
-# https://developers.cloudflare.com/bots/concepts/bot/verified-bots/
+# https://help.pinterest.com/articles/about-pinterest-crawler-0/
 kind: SocialMedia
+category: social
 name: pinterestbot
-ua: "PinterestBot"
+vendor: "Pinterest"
+ua: "Pinterestbot"
 rdns: true
 domains:
   - "pinterest.com"
   - "pinimg.com"
+sample: "54.236.1.2"
