@@ -73,34 +73,44 @@ func (p *rdnsPool) stop() {
 	p.wg.Wait()
 }
 
+// enqueueResult says what happened to a queued reverse lookup.
+type enqueueResult int
+
+const (
+	// rdnsEnqueued says the lookup waits in the queue.
+	rdnsEnqueued enqueueResult = iota
+	// rdnsDropped says the queue was full: the request stays "pending" and
+	// a later request retries the lookup.
+	rdnsDropped
+	// rdnsClosed says the pool is closed: the validator is shutting down.
+	rdnsClosed
+)
+
 // enqueue queues the reverse lookup of an address.
-//
-// It answers false when the queue is full: the request then stays "pending"
-// and a later request retries the lookup.
-func (p *rdnsPool) enqueue(job rdnsJob) bool {
+func (p *rdnsPool) enqueue(job rdnsJob) enqueueResult {
 	key := job.botName + "\x00" + job.ip
 
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		return false
+		return rdnsClosed
 	}
 	if _, ok := p.inflight[key]; ok {
 		// The lookup of this address is already on its way.
 		p.mu.Unlock()
-		return true
+		return rdnsEnqueued
 	}
 	p.inflight[key] = struct{}{}
 	p.mu.Unlock()
 
 	select {
 	case p.jobs <- job:
-		return true
+		return rdnsEnqueued
 	default:
 		p.mu.Lock()
 		delete(p.inflight, key)
 		p.mu.Unlock()
-		return false
+		return rdnsDropped
 	}
 }
 

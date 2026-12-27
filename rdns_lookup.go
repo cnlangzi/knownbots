@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 )
 
@@ -25,6 +26,15 @@ var errDefinitive = errors.New("the reverse lookup failed definitively")
 func lookupAndConfirm(ctx context.Context, r resolver, ip string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, rdnsTimeout)
 	defer cancel()
+
+	// The address the caller holds is not necessarily the canonical spelling
+	// of the address: "2001:DB8::1" and "2001:db8::1" name the same
+	// address. The comparison of the forward answer therefore happens on the
+	// parsed addresses, not on their text.
+	address, err := netip.ParseAddr(ip)
+	if err != nil {
+		return "", fmt.Errorf("%q is not an address: %w", ip, err)
+	}
 
 	names, err := r.LookupAddr(ctx, ip)
 	if err != nil {
@@ -48,7 +58,11 @@ func lookupAndConfirm(ctx context.Context, r resolver, ip string) (string, error
 	}
 
 	for _, addr := range addrs {
-		if addr == ip {
+		answer, err := netip.ParseAddr(addr)
+		if err != nil {
+			continue
+		}
+		if answer.Unmap() == address.Unmap() {
 			return hostname, nil
 		}
 	}
