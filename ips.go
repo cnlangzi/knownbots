@@ -65,8 +65,18 @@ func (b *Bot) refreshIPs(ctx context.Context, httpClient *http.Client, root stri
 		return
 	}
 
+	before := len(b.prefixList())
 	b.mergePrefixes(prefixes)
-	writeIPs(filepath.Join(root, b.Name, "ips.txt"), b.prefixList())
+	after := len(b.prefixList())
+
+	// The cache holds the ranges the list holds, not the union with the
+	// declared ranges: a range that is taken out of the definition must not
+	// stay in the address space of the bot for ever.
+	writeIPs(filepath.Join(root, b.Name, "ips.txt"), dedupPrefixes(prefixes))
+
+	if EnableLog && after != before {
+		log.Printf("[knownbots] the address space of %q holds %d prefixes now, %d before", b.Name, after, before)
+	}
 }
 
 // downloadIPs fetches IP ranges from URLs and parses using the bot's registered parser.

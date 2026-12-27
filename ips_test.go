@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -102,6 +103,67 @@ func TestRefreshUnionsTheDeclaredRanges(t *testing.T) {
 	}
 	if !bot.ContainsIP("192.0.2.5") {
 		t.Error("the downloaded range is missing")
+	}
+}
+
+// TestRefreshPersistsTheDownloadedRangesOnly checks that the cache of a bot
+// holds the ranges the list holds, not the union with the declared ranges.
+//
+// A range that is taken out of the definition must not stay in the address
+// space of the bot for ever.
+func TestRefreshPersistsTheDownloadedRangesOnly(t *testing.T) {
+	root := t.TempDir()
+
+	list := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("192.0.2.0/24\n"))
+	}))
+	defer list.Close()
+
+	writeConfig(t, root, "revokebot", "name: revokebot\nua: \"RevokeBot\"\nparser: txt\nurls:\n  - \""+list.URL+"/ips.txt\"\ncustom:\n  - \"10.0.0.0/8\"\n")
+
+	v, err := New(WithRoot(root))
+	if err != nil {
+		t.Fatalf("failed to create the validator: %v", err)
+	}
+	defer v.Close()
+
+	bot := v.botByName("revokebot")
+	if bot == nil {
+		t.Fatal("the bot is missing from the registry")
+	}
+
+	bot.refreshIPs(context.Background(), http.DefaultClient, root)
+
+	if !bot.ContainsIP("10.1.2.3") {
+		t.Error("the declared range is gone after the refresh")
+	}
+
+	cache, err := os.ReadFile(filepath.Join(root, "revokebot", "ips.txt"))
+	if err != nil {
+		t.Fatalf("failed to read the cache: %v", err)
+	}
+	if strings.Contains(string(cache), "10.0.0.0/8") {
+		t.Errorf("the cache holds the declared range: %q", string(cache))
+	}
+	if !strings.Contains(string(cache), "192.0.2.0/24") {
+		t.Errorf("the cache misses the downloaded range: %q", string(cache))
+	}
+
+	// A bot whose definition declares the range no longer does not cover it.
+	writeConfig(t, root, "revokebot", "name: revokebot\nua: \"RevokeBot\"\nparser: txt\nurls:\n  - \""+list.URL+"/ips.txt\"\n")
+
+	second, err := New(WithRoot(root))
+	if err != nil {
+		t.Fatalf("failed to create the second validator: %v", err)
+	}
+	defer second.Close()
+
+	revoked := second.botByName("revokebot")
+	if revoked == nil {
+		t.Fatal("the bot is missing from the registry")
+	}
+	if revoked.ContainsIP("10.1.2.3") {
+		t.Error("the revoked range is still covered")
 	}
 }
 
