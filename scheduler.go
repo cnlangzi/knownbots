@@ -59,6 +59,11 @@ func (v *Validator) runScheduler(ctx context.Context, httpClient *http.Client) {
 	wg.Wait()
 
 	for _, bot := range bots {
+		if ctx.Err() != nil {
+			// The validator is closing: the caches are left as they are.
+			return
+		}
+
 		// Update ASN data  with ASN configured
 		bot.refreshASN(v.asnStore)
 		// Prune and persist RDNS caches
