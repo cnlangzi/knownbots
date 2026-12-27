@@ -3,6 +3,7 @@ package knownbots
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/netip"
 	"os"
@@ -50,7 +51,13 @@ type botConfig struct {
 // reports of a host are reproducible and the match of a User-Agent does not
 // depend on the order the files were read in.
 func Load(dir string) ([]*Bot, error) {
-	embedded, err := loadEmbedded()
+	return loadWithFS(dir, embeddedBots)
+}
+
+// loadWithFS reads the registry of the bots: the embedded definitions of the
+// given filesystem, then the definitions of the operator in "<dir>/conf.d".
+func loadWithFS(dir string, fsys fs.FS) ([]*Bot, error) {
+	embedded, err := loadEmbeddedFS(fsys)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +122,7 @@ func loadBot(path string) (*Bot, error) {
 		return nil, err
 	}
 
-	bot, err := buildBot(data, path)
+	bot, err := buildBot(data)
 	if err != nil {
 		if errors.Is(err, errIncompleteBot) {
 			if EnableLog {
@@ -133,7 +140,7 @@ func loadBot(path string) (*Bot, error) {
 //
 // A definition that parses but lacks a name or a marker is incomplete: the
 // error says so, and the caller decides whether that is fatal.
-func buildBot(data []byte, filename string) (*Bot, error) {
+func buildBot(data []byte) (*Bot, error) {
 	var cfg botConfig
 
 	if err := yaml.Unmarshal(data, &cfg); err != nil {

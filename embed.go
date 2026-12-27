@@ -11,17 +11,6 @@ import (
 //go:embed bots/conf.d/*.yaml
 var embeddedBots embed.FS
 
-// embeddedFS is the filesystem the embedded definitions are read from.
-//
-// The tests of the package replace it with a filesystem that holds a broken
-// definition, to prove that a broken embedded definition is fatal.
-var embeddedFS fs.FS = embeddedBots
-
-// loadEmbedded loads all built-in bot configurations from the embedded filesystem.
-func loadEmbedded() (map[string]*Bot, error) {
-	return loadEmbeddedFS(embeddedFS)
-}
-
 // loadEmbeddedFS loads the bot definitions of a filesystem.
 //
 // A malformed **or incomplete** embedded definition is **fatal**: it is a
@@ -51,7 +40,7 @@ func loadEmbeddedFS(fsys fs.FS) (map[string]*Bot, error) {
 			return err
 		}
 
-		bot, err := buildBot(data, path)
+		bot, err := buildBot(data)
 		if err != nil {
 			return fmt.Errorf("embedded bot config %s is broken: %w", path, err)
 		}

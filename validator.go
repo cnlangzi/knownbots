@@ -3,6 +3,7 @@ package knownbots
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/netip"
 	"os"
@@ -78,6 +79,15 @@ func (v *Validator) resolverInstance() resolver {
 
 // New creates a new Validator instance with background scheduler.
 func New(opts ...Option) (*Validator, error) {
+	return newWithFS(embeddedBots, opts...)
+}
+
+// newWithFS creates a validator that reads the embedded definitions of the
+// given filesystem.
+//
+// The tests of the package hand a filesystem that holds a broken definition
+// over, to prove that a broken embedded definition is fatal.
+func newWithFS(fsys fs.FS, opts ...Option) (*Validator, error) {
 	cfg := Config{
 		Root:       "./bots",
 		FailLimit:  FailLRULimit,
@@ -87,7 +97,7 @@ func New(opts ...Option) (*Validator, error) {
 		opt(&cfg)
 	}
 
-	bots, err := Load(cfg.Root)
+	bots, err := loadWithFS(cfg.Root, fsys)
 	if err != nil {
 		return nil, err
 	}
@@ -183,6 +193,12 @@ func (v *Validator) verifyIP(bot *Bot, ipStr string) Result {
 
 	// RDNS verification (the lookup runs in the background, never here)
 	if bot.RDNS && bot.rdns != nil {
+		if _, err := netip.ParseAddr(ipStr); err != nil {
+			// An address that does not parse cannot belong to a bot, and
+			// there is nothing to look up.
+			return Result{BotName: bot.Name, BotKind: bot.Kind, Status: StatusFailed, IsBot: true}
+		}
+
 		switch bot.VerifyRDNS(ipStr) {
 		case StatusVerified:
 			return Result{BotName: bot.Name, BotKind: bot.Kind, Status: StatusVerified, IsBot: true}
@@ -209,16 +225,22 @@ func (v *Validator) enqueueRDNS(bot *Bot, ip string) {
 		return
 	}
 
-	if !v.pool.enqueue(rdnsJob{botName: bot.Name, ip: ip}) {
+	switch v.pool.enqueue(rdnsJob{botName: bot.Name, ip: ip}) {
+	case rdnsDropped:
 		overflowWarn(v.dropped.Add(1))
+	case rdnsClosed:
+		// The validator is shutting down: there is no pool to queue the
+		// lookup for.
 	}
 }
 
 // Close stops the scheduler and the pool of the reverse lookups.
 //
-// The scheduler is waited for, so that no download writes into the cache
-// directories any more once the call returns. The wait is bounded: a vendor
-// that does not answer must not hold the host in its closing.
+// The scheduler is waited for, so that the refresh of the address spaces has
+// ended once the call returns. The wait is bounded: a vendor that does not
+// answer must not hold the host in its closing. A refresh that is still
+// running — the ASN data of a bot, which is fetched without a deadline —
+// runs on and is left to finish.
 func (v *Validator) Close() error {
 	v.cancel()
 

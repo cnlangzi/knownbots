@@ -54,7 +54,7 @@ func TestRegistryHoldsEveryConfiguration(t *testing.T) {
 			continue
 		}
 
-		bot, err := buildBot(data, name)
+		bot, err := buildBot(data)
 		if err != nil {
 			t.Errorf("%s does not load: %v", name, err)
 			continue
@@ -86,7 +86,7 @@ func TestEmbeddedConfigurationsSatisfyTheContract(t *testing.T) {
 			continue
 		}
 
-		bot, err := buildBot(data, name)
+		bot, err := buildBot(data)
 		if err != nil {
 			violations = append(violations, fmt.Sprintf("%s: does not load: %v", name, err))
 			continue
@@ -131,7 +131,7 @@ func TestEmbeddedConfigurationsSatisfyTheContract(t *testing.T) {
 	// embedded file is part of the directory: a file that is not embedded
 	// does nothing at all.
 	embeddedFiles := make(map[string]bool)
-	err := fs.WalkDir(embeddedFS, ".", func(path string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(embeddedBots, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}

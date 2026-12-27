@@ -70,9 +70,6 @@ func TestBrokenOverrideIsSkipped(t *testing.T) {
 // it, not an operator mistake: skipping it would drop the bot from the
 // registry without a word.
 func TestBrokenEmbeddedConfigIsFatal(t *testing.T) {
-	original := embeddedFS
-	defer func() { embeddedFS = original }()
-
 	tests := []struct {
 		name string
 		file fstest.MapFS
@@ -99,9 +96,7 @@ func TestBrokenEmbeddedConfigIsFatal(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			embeddedFS = tt.file
-
-			v, err := New(WithRoot(t.TempDir()))
+			v, err := newWithFS(tt.file, WithRoot(t.TempDir()))
 			if err == nil {
 				v.Close()
 				t.Fatal("a broken embedded configuration must stop the validator")
