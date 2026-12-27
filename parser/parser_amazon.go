@@ -7,6 +7,13 @@ import (
 	"strings"
 )
 
+// maxCandidates is the number of objects the parser reads in front of a
+// "prefixes" key before it gives up on that key.
+//
+// The list of the vendor sits in the object that opens right in front of the
+// key; the objects in front of it are the ones of the page itself.
+const maxCandidates = 32
+
 // AmazonParser reads the published list of the Amazon crawler.
 //
 // Amazon publishes a page that carries a json document. The document is
@@ -30,8 +37,8 @@ func (p *AmazonParser) Parse(r io.Reader) ([]netip.Prefix, error) {
 
 	text := string(data)
 
-	// The page may open more than one object in front of the list, so every
-	// one of them is a candidate.
+	// The page may carry more than one list, and every object that opens in
+	// front of a list is a candidate.
 	for _, candidate := range jsonCandidates(text) {
 		prefixes := prefixesOfAmazonDocument(candidate)
 		if len(prefixes) > 0 {
@@ -79,23 +86,32 @@ func prefixesOfAmazonDocument(document string) []netip.Prefix {
 	return prefixes
 }
 
-// jsonCandidates returns the objects of the page that may hold the list.
+// jsonCandidates returns the objects of the page that may hold a list.
 //
 // The list is the value of the key "prefixes", so the object that holds it
 // opens in front of the key. The page may open more than one object there —
 // an inline script, a block of structured data — so every one of them is a
 // candidate, the nearest first.
+//
+// The page may hold more than one list, so every occurrence of the key is
+// looked at.
 func jsonCandidates(text string) []string {
-	key := strings.Index(text, `"prefixes"`)
-	if key < 0 {
-		return nil
-	}
-
 	var candidates []string
-	for i := strings.LastIndex(text[:key], "{"); i >= 0; i = strings.LastIndex(text[:i], "{") {
-		if document, ok := braceMatch(text, i); ok {
-			candidates = append(candidates, document)
+
+	for offset := 0; offset < len(text); {
+		index := strings.Index(text[offset:], `"prefixes"`)
+		if index < 0 {
+			break
 		}
+		key := offset + index
+
+		for i := strings.LastIndex(text[:key], "{"); i >= 0 && len(candidates) < maxCandidates; i = strings.LastIndex(text[:i], "{") {
+			if document, ok := braceMatch(text, i); ok {
+				candidates = append(candidates, document)
+			}
+		}
+
+		offset = key + len(`"prefixes"`)
 	}
 
 	return candidates
@@ -103,11 +119,32 @@ func jsonCandidates(text string) []string {
 
 // braceMatch returns the object that opens at the given position of the text
 // and the text it ends at.
+//
+// The braces of a quoted string do not count: a string may hold a brace, and
+// the object it sits in does not end there.
 func braceMatch(text string, start int) (string, bool) {
 	depth := 0
+	inString := false
+	escaped := false
 
 	for i := start; i < len(text); i++ {
-		switch text[i] {
+		c := text[i]
+
+		if inString {
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inString = false
+			}
+			continue
+		}
+
+		switch c {
+		case '"':
+			inString = true
 		case '{':
 			depth++
 		case '}':
@@ -124,23 +161,52 @@ func braceMatch(text string, start int) (string, bool) {
 // ipv4Literals reads the bare IPv4 addresses of a page.
 //
 // The page of a vendor holds other dotted numbers — a version, a date. Only
-// a full address counts.
+// a full address counts, and only outside a quoted string: an address of a
+// document — the address of the reader of the page, an address of a script —
+// is no address of the crawler.
 func ipv4Literals(text string) []netip.Prefix {
 	var prefixes []netip.Prefix
 	seen := make(map[netip.Prefix]struct{})
 
+	inString := false
+	escaped := false
 	start := -1
+
 	for i := 0; i < len(text); i++ {
 		c := text[i]
-		if (c >= '0' && c <= '9') || c == '.' {
-			if start < 0 {
-				start = i
+
+		if inString {
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inString = false
+			}
+			if start >= 0 {
+				prefixes = appendLiteral(prefixes, seen, text[start:i])
+				start = -1
 			}
 			continue
 		}
-		if start >= 0 {
-			prefixes = appendLiteral(prefixes, seen, text[start:i])
-			start = -1
+
+		switch {
+		case c == '"':
+			inString = true
+			if start >= 0 {
+				prefixes = appendLiteral(prefixes, seen, text[start:i])
+				start = -1
+			}
+		case (c >= '0' && c <= '9') || c == '.':
+			if start < 0 {
+				start = i
+			}
+		default:
+			if start >= 0 {
+				prefixes = appendLiteral(prefixes, seen, text[start:i])
+				start = -1
+			}
 		}
 	}
 	if start >= 0 {
