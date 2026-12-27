@@ -298,15 +298,15 @@ Measured with `go test -bench=. -benchmem`:
 
 | Operation | Time/op | Allocs/op | Notes |
 |-----------|---------|-----------|-------|
-| **UA matching (hit first)** | 1150ns | 0 | Byte index + word boundary check |
-| **UA matching (hit middle)** | 647ns | 0 | Worst case: mid-list match |
-| **UA matching (hit last)** | 679ns | 0 | The marker is at the end of the registry |
-| **UA matching (miss)** | 1075ns | 0 | Full scan of the User-Agent |
-| **Validate (IP range hit)** | 716ns | 1 | Radix tree CIDR matching |
-| **Validate (browser UA)** | 1877ns | 0 | UA classification |
+| **UA matching (hit first)** | 1069ns | 0 | Byte index + word boundary check |
+| **UA matching (hit middle)** | 645ns | 0 | Worst case: mid-list match |
+| **UA matching (hit last)** | 656ns | 0 | The marker is at the end of the registry |
+| **UA matching (miss)** | 967ns | 0 | Full scan of the User-Agent |
+| **Validate (IP range hit)** | 756ns | 1 | Radix tree CIDR matching |
+| **Validate (browser UA)** | 1775ns | 0 | UA classification |
 | **Validate (unknown bot UA)** | 213ns | 0 | Classification disabled (default) |
 | **Validate (IP range check)** | 26ns | 0 | Radix tree lookup alone |
-| **Validate (ASN hit)** | 33ns | 1 | O(1) Patricia tree lookup |
+| **Validate (ASN hit)** | 35ns | 1 | O(1) Patricia tree lookup |
 | **Validate (RDNS hit)** | 450ns | 0 | Cache lookup + domain match |
 | **Validate (cold RDNS)** | 0ns | 0 | The lookup runs in the background |
 
