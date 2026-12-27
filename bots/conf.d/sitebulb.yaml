@@ -1,0 +1,12 @@
+# Sitebulb - Sitebulb cloud crawler
+# Official UA: Sitebulb/1.1
+# https://support.sitebulb.com/en/articles/9993764-sitebulb-s-user-agent
+kind: SEO
+category: search_engine
+name: sitebulb
+vendor: "Sitebulb"
+ua: "Sitebulb"
+rdns: true
+domains:
+  - "sitebulb.com"
+sample: "78.40.58.130"

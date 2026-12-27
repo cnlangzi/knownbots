@@ -2,7 +2,9 @@
 # Official IP list: https://duckduckgo.com/duckduckbot.json
 # Supports IP-based verification (no RDNS needed)
 kind: SearchEngine
+category: search_engine
 name: duckduckbot
+vendor: "DuckDuckGo"
 parser: google
 ua: "DuckDuckBot"
 urls:

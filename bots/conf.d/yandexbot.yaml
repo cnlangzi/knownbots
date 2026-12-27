@@ -2,10 +2,13 @@
 # https://yandex.com/support/webmaster/robot-workings/check-yandex-robots.html
 # Verification: RDNS (no official IP list available)
 kind: SearchEngine
+category: search_engine
 name: yandexbot
+vendor: "Yandex"
 ua: "YandexBot"
 domains:
   - "yandex.com"
   - "yandex.net"
   - "yandex.ru"
 rdns: true
+sample: "87.250.224.216"

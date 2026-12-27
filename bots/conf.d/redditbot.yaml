@@ -1,0 +1,10 @@
+# RedditBot - Reddit link preview / crawler
+# https://www.redditinc.com/policies/previews-terms
+kind: SocialMedia
+category: social
+name: redditbot
+vendor: "Reddit"
+ua: "redditbot"
+rdns: true
+domains:
+  - "reddit.com"

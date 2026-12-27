@@ -1,0 +1,12 @@
+# Semrush SWA tool crawler
+# Official UA: SemrushBot-SWA
+# https://www.semrush.com/bot.html
+kind: SEO
+category: search_engine
+name: semrushbot-swa
+vendor: "Semrush"
+ua: "SemrushBot-SWA"
+rdns: true
+domains:
+  - "semrush.com"
+sample: "85.208.98.52"

@@ -2,65 +2,11 @@ package knownbots
 
 import (
 	"log"
-	"net"
-	"net/http"
 	"net/netip"
-	"os"
-	"path/filepath"
-	"strings"
 	"sync/atomic"
 
 	"github.com/cnlangzi/knownbots/asn"
-	"github.com/kentik/patricia"
-	"github.com/kentik/patricia/uint_tree"
-	"gopkg.in/yaml.v3"
 )
-
-type IPPrefix = netip.Prefix
-
-type IPTree struct {
-	v4 *uint_tree.TreeV4
-	v6 *uint_tree.TreeV6
-}
-
-func NewIPTree() *IPTree {
-	return &IPTree{
-		v4: uint_tree.NewTreeV4(),
-		v6: uint_tree.NewTreeV6(),
-	}
-}
-
-func (t *IPTree) Add(prefix netip.Prefix) {
-	addr := prefix.Addr()
-	if addr.Is4() {
-		patriciaAddr, _, _ := patricia.ParseFromNetIPPrefix(prefix)
-		if patriciaAddr != nil {
-			t.v4.Add(*patriciaAddr, 1, nil)
-		}
-	} else {
-		_, patriciaAddr, _ := patricia.ParseFromNetIPPrefix(prefix)
-		if patriciaAddr != nil {
-			t.v6.Add(*patriciaAddr, 1, nil)
-		}
-	}
-}
-
-func (t *IPTree) Contains(ip netip.Addr) bool {
-	patriciaAddrV4, patriciaAddrV6, _ := patricia.ParseFromNetIPAddr(ip)
-	if ip.Is4() && patriciaAddrV4 != nil {
-		found, _ := t.v4.FindDeepestTag(*patriciaAddrV4)
-		return found
-	}
-	if patriciaAddrV6 != nil {
-		found, _ := t.v6.FindDeepestTag(*patriciaAddrV6)
-		return found
-	}
-	return false
-}
-
-func (t *IPTree) Count() int {
-	return t.v4.CountTags() + t.v6.CountTags()
-}
 
 type BotKind string
 
@@ -77,85 +23,88 @@ const (
 	KindUnknown      BotKind = "Unknown"
 )
 
-type botConfig struct {
-	Name    string   `yaml:"name"`
-	Kind    BotKind  `yaml:"kind"`
-	Parser  string   `yaml:"parser"`
-	UA      string   `yaml:"ua"`
-	URLs    []string `yaml:"urls"`
-	Custom  []string `yaml:"custom"`
-	ASN     []int    `yaml:"asn"`
-	Domains []string `yaml:"domains"`
-	RDNS    bool     `yaml:"rdns"`
-}
-
+// Bot is a bot of the registry.
+//
+// The address space of the bot — the prefixes that belong to it — lives
+// behind an atomic pointer, so that the background refresh can swap it
+// without blocking the readers of the request path.
 type Bot struct {
-	Name    string   `yaml:"name"`
-	Kind    BotKind  `yaml:"kind"`
-	Parser  string   `yaml:"parser"`
-	UA      string   `yaml:"ua"`
-	URLs    []string `yaml:"urls"`
-	ips     *atomic.Pointer[IPTree]
-	asns    *atomic.Pointer[ASN]
-	ASN     []int    `yaml:"asn"`
-	Domains []string `yaml:"domains"`
-	RDNS    bool     `yaml:"rdns"`
-	rdns    *RDNS
-	fail    *LRU
+	Name     string   `yaml:"name"`
+	Kind     BotKind  `yaml:"kind"`
+	Parser   string   `yaml:"parser"`
+	UA       string   `yaml:"ua"`
+	URLs     []string `yaml:"urls"`
+	ips      *atomic.Pointer[IPTree]
+	prefixes *atomic.Pointer[[]netip.Prefix]
+	asns     *atomic.Pointer[ASN]
+	ASN      []int    `yaml:"asn"`
+	Domains  []string `yaml:"domains"`
+	RDNS     bool     `yaml:"rdns"`
+	rdns     *RDNS
+	fail     *LRU
+	// custom holds the ranges the definition declares. They survive every
+	// refresh: the address space of a bot is the union of the ranges its
+	// definition declares and the ranges its published list holds.
+	custom []netip.Prefix
 }
 
+// storePrefixes replaces the address space of the bot with the given prefixes.
+//
+// The duplicates are dropped: the cache of a previous run holds the declared
+// ranges of the bot as well, so the set would grow with every restart.
 func (b *Bot) storePrefixes(prefixes []netip.Prefix) {
 	if len(prefixes) == 0 {
 		return
 	}
+
+	unique := dedupPrefixes(prefixes)
+
+	tree := NewIPTree()
+	for _, prefix := range unique {
+		tree.Add(prefix)
+	}
+
 	if b.ips == nil {
 		b.ips = &atomic.Pointer[IPTree]{}
 	}
-
-	tree := NewIPTree()
-	for _, prefix := range prefixes {
-		tree.Add(prefix)
-	}
 	b.ips.Store(tree)
+
+	if b.prefixes == nil {
+		b.prefixes = &atomic.Pointer[[]netip.Prefix]{}
+	}
+	b.prefixes.Store(&unique)
 }
 
-func (b *Bot) initIPs(path string) {
-	if len(b.URLs) > 0 {
+// mergePrefixes stores the union of the declared ranges of the bot and the
+// given ones.
+//
+// The declared ranges are a statement of the vendor that has to survive every
+// refresh, so the address space of a bot is never smaller than its
+// definition. A refresh that yields nothing leaves the address space intact.
+func (b *Bot) mergePrefixes(downloaded []netip.Prefix) {
+	if len(downloaded) == 0 && len(b.custom) == 0 {
 		return
 	}
 
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if EnableLog {
-			log.Printf("initIPs: failed to read IP prefixes from %q: %v", path, err)
-		}
-		return
-	}
+	merged := make([]netip.Prefix, 0, len(b.custom)+len(downloaded))
+	merged = append(merged, b.custom...)
+	merged = append(merged, downloaded...)
 
-	var prefixes []netip.Prefix
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		prefix, err := netip.ParsePrefix(line)
-		if err != nil {
-			continue
-		}
-		prefixes = append(prefixes, prefix)
-	}
-
-	b.storePrefixes(prefixes)
+	b.storePrefixes(merged)
 }
 
-func (b *Bot) refreshIPs(httpClient *http.Client, root string) {
-	prefixes := downloadIPs(httpClient, b)
-	if len(prefixes) == 0 {
-		return
+// prefixList returns the prefixes of the address space of the bot.
+func (b *Bot) prefixList() []netip.Prefix {
+	if b.prefixes == nil {
+		return nil
 	}
 
-	b.storePrefixes(prefixes)
-	writeIPs(filepath.Join(root, b.Name, "ips.txt"), prefixes)
+	p := b.prefixes.Load()
+	if p == nil {
+		return nil
+	}
+
+	return *p
 }
 
 func (b *Bot) initRDNS(path string) {
@@ -169,7 +118,6 @@ func (b *Bot) initRDNS(path string) {
 		}
 		b.rdns = rdnscache
 	}
-
 }
 
 func (b *Bot) refreshRDNS() {
@@ -225,129 +173,6 @@ func (b *Bot) refreshASN(store *asn.Store) {
 	b.asns.Store(newASN)
 }
 
-func Load(dir string) ([]*Bot, error) {
-	embedded, err := loadEmbedded()
-	if err != nil {
-		return nil, err
-	}
-
-	customDir := filepath.Join(dir, "conf.d")
-	entries, err := os.ReadDir(customDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			bots := make([]*Bot, 0, len(embedded))
-			for _, bot := range embedded {
-				bots = append(bots, bot)
-			}
-			return bots, nil
-		}
-		return nil, err
-	}
-
-	bots := embedded
-
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-
-		ext := strings.ToLower(filepath.Ext(entry.Name()))
-		if ext != ".yaml" && ext != ".yml" {
-			continue
-		}
-
-		path := filepath.Join(customDir, entry.Name())
-		bot, err := loadBot(path)
-		if err != nil {
-			return nil, err
-		}
-		if bot == nil {
-			continue
-		}
-
-		if _, exists := embedded[bot.Name]; exists {
-			if EnableLog {
-				log.Printf("[knownbots] custom config %q overrides built-in bot", bot.Name)
-			}
-		}
-		bots[bot.Name] = bot
-	}
-
-	result := make([]*Bot, 0, len(bots))
-	for _, bot := range bots {
-		result = append(result, bot)
-	}
-
-	return result, nil
-}
-
-func loadBot(path string) (*Bot, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-
-	return buildBot(data, path)
-}
-
-func buildBot(data []byte, filename string) (*Bot, error) {
-	var cfg botConfig
-
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, err
-	}
-
-	if cfg.Name == "" {
-		if EnableLog {
-			log.Printf("[knownbots] skip %q: missing required 'name' field", filename)
-		}
-		return nil, nil
-	}
-
-	parser := cfg.Parser
-	if parser == "" {
-		parser = cfg.Name
-	}
-
-	customNets := parseCIDRs(cfg.Custom)
-	ips := &atomic.Pointer[IPTree]{}
-	if len(customNets) > 0 {
-		tree := NewIPTree()
-		for _, prefix := range customNets {
-			tree.Add(prefix)
-		}
-		if tree.Count() > 0 {
-			ips.Store(tree)
-		}
-	}
-
-	return &Bot{
-		Name:    cfg.Name,
-		Kind:    cfg.Kind,
-		Parser:  parser,
-		UA:      cfg.UA,
-		URLs:    cfg.URLs,
-		ips:     ips,
-		asns:    nil,
-		ASN:     cfg.ASN,
-		Domains: cfg.Domains,
-		RDNS:    cfg.RDNS,
-		rdns:    nil,
-		fail:    nil,
-	}, nil
-}
-
-func parseCIDRs(cidrs []string) []IPPrefix {
-	var nets []IPPrefix
-	for _, cidr := range cidrs {
-		prefix, err := netip.ParsePrefix(cidr)
-		if err == nil {
-			nets = append(nets, prefix)
-		}
-	}
-	return nets
-}
-
 func (b *Bot) ContainsIP(ipStr string) bool {
 	ip, err := netip.ParseAddr(ipStr)
 	if err != nil {
@@ -363,9 +188,19 @@ func (b *Bot) ContainsIP(ipStr string) bool {
 	return false
 }
 
+// VerifyRDNS reports the state of the reverse DNS cache of the bot for an
+// address.
+//
+// The lookup itself never happens here: the request path must not wait for
+// the network. A cold cache answers "pending", and the caller queues the
+// lookup for the background pool.
 func (b *Bot) VerifyRDNS(ipStr string) ResultStatus {
-	if b.fail.Contains(ipStr) {
+	if b.fail != nil && b.fail.Contains(ipStr) {
 		return StatusFailed
+	}
+
+	if b.rdns == nil {
+		return StatusPending
 	}
 
 	if hostname, ok := b.rdns.Get(ipStr); ok {
@@ -375,25 +210,5 @@ func (b *Bot) VerifyRDNS(ipStr string) ResultStatus {
 		return StatusFailed
 	}
 
-	names, err := net.LookupAddr(ipStr)
-	if err != nil {
-		if dnsErr, ok := err.(*net.DNSError); ok && dnsErr.IsNotFound {
-			b.fail.Add(ipStr)
-			return StatusFailed
-		}
-		return StatusPending
-	}
-	if len(names) == 0 {
-		b.fail.Add(ipStr)
-		return StatusFailed
-	}
-
-	hostname := strings.TrimSuffix(names[0], ".")
-	if matchDomain(hostname, b.Domains) {
-		b.rdns.Set(ipStr, hostname)
-		return StatusVerified
-	}
-
-	b.fail.Add(ipStr)
-	return StatusFailed
+	return StatusPending
 }

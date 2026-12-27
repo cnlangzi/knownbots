@@ -2,7 +2,9 @@
 # https://platform.openai.com/docs/bots
 # JSON format: https://openai.com/searchbot.json
 kind: AIAssist
+category: ai_bot
 name: oai-searchbot
+vendor: "OpenAI"
 parser: google
 ua: "OAI-SearchBot"
 urls:

@@ -1,0 +1,10 @@
+# TelegramBot - Telegram link preview unfurler
+kind: SocialMedia
+category: social
+name: telegrambot
+vendor: "Telegram"
+ua: "TelegramBot"
+rdns: true
+domains:
+  - "telegram.org"
+sample: "149.154.161.215"

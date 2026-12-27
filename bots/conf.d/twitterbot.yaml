@@ -1,8 +1,10 @@
 # Twitter/X link preview bot
-# https://developers.cloudflare.com/bots/concepts/bot/verified-bots/
+# https://developer.x.com/en/docs/x-robots-twitterbot
 kind: SocialMedia
+category: social
 name: twitterbot
-ua: "twitterbot"
+vendor: "Twitter"
+ua: "Twitterbot"
 rdns: true
 domains:
   - "twitter.com"

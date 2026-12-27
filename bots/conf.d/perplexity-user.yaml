@@ -1,8 +1,14 @@
 # Perplexity AI user agent
-# https://developers.cloudflare.com/bots/concepts/bot/verified-bots/
+# https://docs.perplexity.ai/docs/resources/perplexity-crawlers
+# JSON format: https://www.perplexity.ai/perplexity-user.json
 kind: AIAssist
+category: ai_bot
 name: perplexity-user
+vendor: "Perplexity"
+parser: google
 ua: "Perplexity-User"
 rdns: true
 domains:
   - "perplexity.ai"
+urls:
+  - "https://www.perplexity.ai/perplexity-user.json"

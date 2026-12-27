@@ -1,0 +1,12 @@
+# Semrush On Page SEO Checker crawler
+# Official UA: SemrushBot-SI
+# https://www.semrush.com/bot.html
+kind: SEO
+category: search_engine
+name: semrushbot-si
+vendor: "Semrush"
+ua: "SemrushBot-SI"
+rdns: true
+domains:
+  - "semrush.com"
+sample: "85.208.98.49"

@@ -1,0 +1,12 @@
+# KimiBot - Moonshot AI training crawler
+# https://www.kimi.com/policies/kimi-crawlers
+# JSON format: https://www.kimi.ai/policies/kimibot.json
+# Shares the address list of Kimi-SearchBot and of Kimi-User — a document per crawler, holding the same prefixes today; the list uses Google-style ipv4Prefix fields.
+kind: AITraining
+category: ai_bot
+name: kimbot
+vendor: "Moonshot"
+parser: google
+ua: "KimiBot"
+urls:
+  - "https://www.kimi.ai/policies/kimibot.json"

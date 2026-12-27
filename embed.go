@@ -2,6 +2,7 @@ package knownbots
 
 import (
 	"embed"
+	"fmt"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -10,11 +11,17 @@ import (
 //go:embed bots/conf.d/*.yaml
 var embeddedBots embed.FS
 
-// loadEmbedded loads all built-in bot configurations from the embedded filesystem.
-func loadEmbedded() (map[string]*Bot, error) {
+// loadEmbeddedFS loads the bot definitions of a filesystem.
+//
+// A malformed **or incomplete** embedded definition is **fatal**: it is a
+// regression in the repository that holds the definition, not an operator
+// error, and it must never reach production silently. Skipping it would drop
+// the bot from the registry — its traffic would stop being recognised, and
+// nothing on the running host would say so.
+func loadEmbeddedFS(fsys fs.FS) (map[string]*Bot, error) {
 	bots := make(map[string]*Bot)
 
-	err := fs.WalkDir(embeddedBots, ".", func(path string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -28,17 +35,17 @@ func loadEmbedded() (map[string]*Bot, error) {
 			return nil
 		}
 
-		data, err := embeddedBots.ReadFile(path)
+		data, err := fs.ReadFile(fsys, path)
 		if err != nil {
 			return err
 		}
 
-		bot, err := buildBot(data, path)
+		bot, err := buildBot(data)
 		if err != nil {
-			return err
+			return fmt.Errorf("embedded bot config %s is broken: %w", path, err)
 		}
 		if bot == nil {
-			return nil
+			return fmt.Errorf("embedded bot config %s is incomplete", path)
 		}
 
 		bots[bot.Name] = bot

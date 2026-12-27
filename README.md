@@ -19,9 +19,9 @@
 ### 🚀 High Performance
 - **Lock-free reads** via `atomic.Pointer[T]` for bot configuration and RDNS cache
 - **Zero-allocation hot paths** using `netip.Prefix` for IP matching
-- **Byte-level indexing** for O(1) bot lookup (150-300ns for 40 bots vs 640ns linear scan)
+- **Byte-level indexing** for a fast bot lookup (the longest marker that matches wins)
 - **Copy-on-Write caching** optimized for read-heavy workloads (1-20 writes/day)
-- **Embedded bots** - 57 built-in configs compiled into binary (no file I/O at startup)
+- **Embedded bots** - 104 built-in configs compiled into binary (no file I/O at startup)
 - **Optional UA classification** - Disabled by default for maximum performance
 - **Logging control** - Disable log output via `knownbots.EnableLog = false`
 
@@ -35,7 +35,7 @@
 - **Persistent RDNS cache** survives restarts (file-based storage)
 - **Background scheduler** automatically refreshes IP ranges from official URLs
 - **Graceful degradation** (cache persistence failures don't affect runtime)
-- **Comprehensive tests** with benchmarks for 3-40 bot scenarios
+- **Comprehensive tests** with benchmarks for the 104-configuration registry
 
 ### 🌍 Extensible
 - **YAML-based configuration** for easy bot additions (no code changes)
@@ -78,10 +78,10 @@ func main() {
         "66.249.66.1",
     )
 
-    fmt.Printf("Status: %s\n", result.Status)      // "verified"
-    fmt.Printf("IsBot: %t\n", result.IsBot)        // true
-    fmt.Printf("IsVerified: %t\n", result.IsVerified) // true
-    fmt.Printf("Bot Name: %s\n", result.Name)      // "googlebot"
+    fmt.Printf("Status: %d\n", result.Status)          // 1 (StatusVerified)
+    fmt.Printf("IsBot: %t\n", result.IsBot)              // true
+    fmt.Printf("Bot Name: %s\n", result.BotName)        // "googlebot"
+    fmt.Printf("Bot Kind: %s\n", result.BotKind)        // "SearchEngine"
 }
 ```
 
@@ -97,7 +97,7 @@ func BotVerificationMiddleware(v *knownbots.Validator) func(http.Handler) http.H
             result := v.Validate(ua, ip)
 
             // Block fake bots (claims to be bot but IP not verified)
-            if result.IsBot && !result.IsVerified {
+            if result.IsBot && result.Status != knownbots.StatusVerified {
                 http.Error(w, "Forbidden: Bot verification failed", http.StatusForbidden)
                 return
             }
@@ -172,6 +172,11 @@ Choose the correct parser based on the IP list format:
 | **Plain text** | `1.2.3.4/24` or `172.16.0.5` | `txt` |
 | **GitHub-style** | `{"hooks": ["1.2.3.4/24"], "web": [...]}` | `github` |
 | **Stripe-style** | `{"WEBHOOKS": ["3.18.12.63"]}` | `stripe` |
+| **UptimeRobot-style** | `{"prefixes": [{"ip_prefix": "1.2.3.4/24"}]}` | `uptimerobot` |
+| **Ahrefs-style** | `{"ips": [{"ip_address": "1.2.3.4"}]}` | `ahrefs` |
+| **Amazon-style** | a page that holds `{"prefixes": [...]}` or plain addresses | `amazon` |
+
+A bot without a `parser:` key is read as plain text.
 
 ### User-Agent Matching Rules
 
@@ -182,8 +187,15 @@ Choose the correct parser based on the IP list format:
 2. **Match type**: Word boundary matching (not substring)
    - `ua: "Googlebot"` matches: `Googlebot/2.1`, `Mozilla/5.0 (compatible; Googlebot/2.1; ...)`
    - `ua: "Googlebot"` does NOT match: `MyGooglebot`, `GooglebotPro`
+   - a hyphen is a boundary: `AdsBot-Google-Mobile` holds the word `AdsBot`
 
-3. **Special bots**: Some bots don't use Mozilla prefix
+3. **The longest marker wins**: when several markers match the same User-Agent,
+   the more specific bot is the answer.
+   - `AdsBot-Google-Mobile` wins over `AdsBot`
+   - `OAI-AdsBot` wins over `AdsBot`
+   - `SemrushBot-SI` wins over `SemrushBot`
+
+4. **Special bots**: Some bots don't use Mozilla prefix
    - `ua: "GPTBot"` (OpenAI)
    - `ua: "curl"` (CLI tool)
 
@@ -237,12 +249,25 @@ Choose the correct parser based on the IP list format:
                   │ Miss
                   ▼
          ┌────────────────────┐
-         │ Perform RDNS Lookup│──▶ Domain match?
-         │  (50-200ms delay)  │     Yes: verified + cache
-         └────────────────────┘     No: failed + fail cache
+         │ Queue RDNS Lookup │──▶ Background pool
+         │ (never blocks the  │    (32 workers, 1024 slots)
+         │  request)          │         │
+         └────────┬───────────┘         ├─ confirmed → cache → verified
+                  │                     └─ no record → fail cache → failed
+                  ▼
+         Return: pending
 ```
 
+The reverse lookup never runs on the request path: a request that meets a cold
+cache answers `StatusPending` and the lookup is queued for the background
+pool. The pool confirms the name of the address in the forward direction — a
+name that does not resolve back to the address does not belong to the crawler.
+
 ### Background Scheduler (Every 24h)
+
+The published lists of the bots are downloaded concurrently, at most 8 downloads
+in flight: the registry holds 53 crawlers that are backed by a published list.
+A vendor that fails is logged and keeps the address space its bot had.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -267,19 +292,25 @@ Choose the correct parser based on the IP list format:
 
 ## Performance
 
-### Benchmarks (40 bots, Intel i5-1038NG7 @ 2.00GHz)
+### Benchmarks (104 configurations, Intel i7-3537U @ 2.00GHz)
+
+Measured with `go test -bench=. -benchmem`:
 
 | Operation | Time/op | Allocs/op | Notes |
 |-----------|---------|-----------|-------|
-| **UA matching (hit first)** | 165ns | 0 | Byte index + word boundary check |
-| **UA matching (hit middle)** | 300ns | 0 | Worst case: mid-list match |
-| **UA matching (miss)** | 640ns | 0 | Full scan + browser classification |
-| **Validate (IP range hit)** | 227ns | 0 | Radix tree CIDR matching |
+| **UA matching (hit first)** | 1069ns | 0 | Byte index + word boundary check |
+| **UA matching (hit middle)** | 645ns | 0 | Worst case: mid-list match |
+| **UA matching (hit last)** | 656ns | 0 | The marker is at the end of the registry |
+| **UA matching (miss)** | 967ns | 0 | Full scan of the User-Agent |
+| **Validate (IP range hit)** | 756ns | 1 | Radix tree CIDR matching |
+| **Validate (browser UA)** | 1775ns | 0 | UA classification |
+| **Validate (unknown bot UA)** | 213ns | 0 | Classification disabled (default) |
+| **Validate (IP range check)** | 26ns | 0 | Radix tree lookup alone |
 | **Validate (ASN hit)** | 35ns | 1 | O(1) Patricia tree lookup |
 | **Validate (RDNS hit)** | 450ns | 0 | Cache lookup + domain match |
-| **Validate (cold lookup)** | 50-200ms | 1-2 | DNS query (first time only) |
+| **Validate (cold RDNS)** | 0ns | 0 | The lookup runs in the background |
 
-**Key Insight**: Verification priority is IP ranges → ASN → RDNS. ASN verification (~35ns) is faster than RDNS cache lookup (~450ns) and ideal for bots with official ASN registrations.
+**Key Insight**: Verification priority is IP ranges → ASN → RDNS. ASN verification (~35ns) is faster than RDNS cache lookup (~450ns) and ideal for bots with official ASN registrations. A request never waits for the network: the reverse lookup of a cold cache is queued for the background pool and the request answers `StatusPending`.
 
 ### Scalability
 
@@ -287,9 +318,12 @@ Choose the correct parser based on the IP list format:
 |-----------|---------------|-------------------|
 | < 20 bots | Minimal (2x) | Single byte (current) |
 | 20-50 bots | Significant (4-5x) | Single byte (current) |
-| > 50 bots | Critical (10x+) | Consider 3-char prefix |
+| > 50 bots | Critical (10x+) | Single byte (current) |
 
-Current implementation is optimized for **3-50 bots** (covers 99% of use cases).
+The index holds the bots whose marker starts with the byte of the position,
+sorted by the descending length of their marker, so the longest marker that
+matches wins. The registry is ordered by the ascending name of the bots, so
+the match of a User-Agent is the same in every process.
 
 ## API Reference
 
@@ -299,17 +333,18 @@ Current implementation is optimized for **3-50 bots** (covers 99% of use cases).
 type Validator struct { /* ... */ }
 
 type Result struct {
-    Name       string       // Bot name (e.g., "googlebot")
-    Status     ResultStatus // "verified" | "failed" | "unknown"
-    IsBot      bool         // True if UA matches any bot or looks bot-like
-    IsVerified bool         // True if IP ownership verified
+    BotName string       // Bot name (e.g., "googlebot")
+    BotKind BotKind      // Kind of the bot (e.g., "SearchEngine")
+    IsBot   bool         // True if UA matches any bot or looks bot-like
+    Status  ResultStatus // StatusVerified | StatusPending | StatusFailed | StatusUnknown
 }
 
-type ResultStatus string
+type ResultStatus int
 const (
-    StatusVerified ResultStatus = "verified" // Bot confirmed (UA + IP match)
-    StatusFailed   ResultStatus = "failed"   // Bot suspected but IP invalid
-    StatusUnknown  ResultStatus = "unknown"  // Not a known bot
+    StatusUnknown  ResultStatus = 0 // Not a bot (normal browser)
+    StatusVerified ResultStatus = 1 // IP verified successfully
+    StatusPending  ResultStatus = 2 // The reverse DNS is looked up in the background
+    StatusFailed   ResultStatus = 3 // IP not matched, suspected fake bot
 )
 ```
 
@@ -322,9 +357,18 @@ func New(opts ...Option) (*Validator, error)
 // Validate verifies User-Agent and IP address
 func (v *Validator) Validate(ua, ip string) Result
 
-// Close stops background scheduler
+// Close stops background scheduler and the pool of the reverse lookups
 func (v *Validator) Close() error
 ```
+
+### Status values
+
+| Status | Meaning |
+|--------|---------|
+| `StatusVerified` (1) | The marker matched and the address belongs to the bot |
+| `StatusPending` (2) | The marker matched, the reverse DNS of the address is looked up in the background |
+| `StatusFailed` (3) | The marker matched but the address does not belong to the bot |
+| `StatusUnknown` (0) | The User-Agent names no bot of the registry |
 
 ### Options
 
@@ -334,7 +378,23 @@ func WithRoot(dir string) Option
 
 // WithFailLimit sets failed lookup cache size (default: 1000)
 func WithFailLimit(limit int) Option
+
+// WithClassifyUA enables the classification of the User-Agents that name no
+// bot of the registry (disabled by default)
+func WithClassifyUA() Option
 ```
+
+### Loading the registry
+
+```go
+// Load reads the registry of the bots: the embedded definitions and the
+// definitions of the operator in "<dir>/conf.d".
+func Load(dir string) ([]*Bot, error)
+```
+
+A definition of the operator that cannot be read or parsed, or that lacks a
+name or a marker, is skipped and logged — a typo in a file of the host must
+not take the host down.
 
 ## Real-World Use Cases
 
@@ -342,7 +402,7 @@ func WithFailLimit(limit int) Option
 ```go
 // Apply different rate limits for verified bots vs browsers
 result := validator.Validate(ua, ip)
-if result.IsVerified {
+if result.Status == knownbots.StatusVerified {
     limiter = rateLimits.Bot  // Generous: 10/sec
 } else if result.IsBot {
     limiter = rateLimits.FakeBot  // Strict: 1/min
@@ -355,7 +415,7 @@ if result.IsVerified {
 ```go
 // Exclude verified bots from user analytics
 result := validator.Validate(ua, ip)
-if !result.IsBot || !result.IsVerified {
+if !result.IsBot || result.Status != knownbots.StatusVerified {
     analytics.Track(userID, event)
 }
 ```
@@ -364,7 +424,7 @@ if !result.IsBot || !result.IsVerified {
 ```go
 // Allow verified Googlebot to bypass feature flags
 result := validator.Validate(ua, ip)
-if result.Name == "googlebot" && result.IsVerified {
+if result.BotName == "googlebot" && result.Status == knownbots.StatusVerified {
     features.EnableAll()  // Show production content for indexing
 }
 ```
@@ -373,31 +433,33 @@ if result.Name == "googlebot" && result.IsVerified {
 ```go
 // Block fake bots from scraping paywalled content
 result := validator.Validate(ua, ip)
-if result.IsBot && !result.IsVerified {
+if result.IsBot && result.Status != knownbots.StatusVerified {
     return http.StatusForbidden  // Suspected scraper
 }
 ```
 
 ## Supported Bots (Built-in Configs)
 
-Current built-in configurations:
-- **Googlebot** (Google Search)
-- **Bingbot** (Microsoft Bing)
-- **facebookexternalhit** (Facebook/Meta link previews)
-- **GPTBot** (OpenAI)
-- **Applebot** (Apple Search and Siri)
-- **GitHub** (GitHub webhooks)
-- **Stripe** (Stripe webhooks)
-- **UptimeRobot** (Uptime monitoring)
+The module ships **104 built-in configurations**, the union of the reference
+registry and the crawlers only this module knows:
+
+- **Search engines**: Googlebot, Bingbot, DuckDuckBot, YandexBot, Baiduspider,
+  SeznamBot, MojeekBot, Yandex, Sogou, Yeti, YouBot
+- **AI**: GPTBot, ChatGPT-User, OAI-SearchBot, OAI-AdsBot, ClaudeBot,
+  Claude-SearchBot, Claude-User, PerplexityBot, Perplexity-User, MistralAI-User,
+  MistralAI-Index, Amazonbot, Amzn-SearchBot, Amzn-User, Bytespider, KimiBot,
+  Google-GeminiNotebook, Google-CloudVertexBot
+- **Social media**: Twitterbot, Pinterestbot, Discordbot, TelegramBot, Slackbot,
+  Redditbot, LinkedInBot, WhatsApp, facebookexternalhit, Meta-ExternalAgent
+- **Monitoring**: UptimeRobot, Pingdom, HetrixTools, Sitebulb, SplitsignalBot
+- **Security**: CensysInspect, SiteAuditBot, SEOkicks
+- **HTTP client libraries**: python-requests, php-curl, ruby-net-http, go-resty,
+  got, node-fetch, colly, okhttp, axios, Apache-HttpClient, Go-http-client,
+  Ruby-Faraday, Python/aiohttp, Google-Extended, surf, reqwest, Python/httpx,
+  GuzzleHttp, Wget, Scrapy, Chrome-Lighthouse
+- **Webhooks**: GitHub, Stripe, Cloudflare-AlwaysOnline
 
 **Need more bots?** Add YAML configs to `bots/conf.d/` - no code changes required!
-
-**Common bots to add**:
-- Yandex (YandexBot)
-- Baidu (Baiduspider)
-- DuckDuckGo (DuckDuckBot)
-- Twitter (Twitterbot)
-- Slack (Slackbot)
 
 See [`bots/conf.d/googlebot.yaml`](bots/conf.d/googlebot.yaml) for configuration examples.
 
@@ -452,20 +514,20 @@ RDNS cache sees 1-20 new IPs per day but 1000s of reads per second (99.99% read 
 - Simple implementation (vs lock-free data structures)
 
 ### Why byte-level index?
-Linear bot list scan is fast for 3 bots (52ns) but degrades to 640ns at 40 bots. Single-character index provides 4-5x speedup for 20-50 bots at minimal memory cost (<1KB).
+A linear scan of the registry grows with the number of configurations. The single-character index holds the bots whose marker starts with the byte of the position, sorted by the descending length of their marker, so the scan of a User-Agent stops at the first position that matches and the longest marker wins. The index costs a few kilobytes for the 104 configurations of the registry.
 
 ### Why Bot method encapsulation?
 IP and ASN lifecycle operations (load, refresh, persist) are shared between initialization and the background scheduler. Encapsulating these as `Bot` methods:
-- **Eliminates duplicate code** - `initBot` and `runScheduler` both call the same `loadCachedIPs`, `refreshIPs`, `initializeASN`, and `refreshASN` methods
+- **Eliminates duplicate code** - the start of the validator and the scheduler call the same `initIPs`, `refreshIPs`, `initASN`, and `refreshASN` methods
 - **Centralizes state** - IPTree and ASN cache pointers live on the `Bot` struct, making ownership clear
 - **Improves testability** - Each lifecycle method can be unit tested in isolation
 - **Enables future extensions** - New verification methods (e.g., BGP feeds) can follow the same pattern
 
 Example Bot methods:
 ```go
-func (b *Bot) loadCachedIPs(path string)   // Load cached prefixes from file
-func (b *Bot) refreshIPs(http *http.Client, root string) // Download and persist new prefixes
-func (b *Bot) initializeASN(store *asn.Store)  // Load ASN cache with fallback to API
+func (b *Bot) initIPs(path string)                       // Load cached prefixes from file
+func (b *Bot) refreshIPs(ctx context.Context, http *http.Client, root string) // Download and persist new prefixes
+func (b *Bot) initASN(store *asn.Store)        // Load ASN cache with fallback to API
 func (b *Bot) refreshASN(store *asn.Store)     // Refresh ASN prefixes from API
 ```
 
@@ -489,7 +551,7 @@ Create `bots/conf.d/newbot.yaml`:
 # Case 1: Bot with official JSON IP list (RECOMMENDED)
 kind: SearchEngine        # Category: SearchEngine, SocialMedia, Tool, etc.
 name: newbot              # Unique identifier (used in results)
-parser: google            # Parser: google, openai, txt, github, stripe
+parser: google            # Parser: google, openai, txt, github, stripe, amazon, ahrefs, uptimerobot
 ua: "NewBot"              # User-Agent fragment (case-sensitive!)
 urls:
   - "https://example.com/bot-ips.json"
@@ -567,9 +629,9 @@ result := v.Validate(
     "1.2.3.4",
 )
 
-fmt.Printf("Status: %s\n", result.Status)      // "verified"
+fmt.Printf("Status: %d\n", result.Status)      // 1 (StatusVerified)
 fmt.Printf("IsBot: %t\n", result.IsBot)        // true
-fmt.Printf("IsVerified: %t\n", result.IsVerified) // true
+fmt.Printf("Bot Name: %s\n", result.BotName)  // "newbot"
 ```
 
 ### Example Configurations

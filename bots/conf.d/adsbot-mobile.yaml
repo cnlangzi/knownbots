@@ -1,7 +1,9 @@
 # AdsBot-Google-Mobile - Validates mobile ad landing page quality
 # https://developers.google.com/crawling/docs/crawlers-fetchers/google-special-case-crawlers#adsbot-mobile-web
 kind: Monitor
+category: ads_bot
 name: adsbot-mobile
+vendor: "Google"
 parser: google
 ua: "AdsBot-Google-Mobile"
 urls:

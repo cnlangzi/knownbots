@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 )
 
@@ -12,7 +13,10 @@ import (
 // It stores successfully verified IP→hostname mappings (persistent).
 type RDNS struct {
 	valid atomic.Pointer[map[string]string] // *map[string]string (read-heavy, lock-free reads)
-	file  string
+	// mu guards the writers: the copy-on-write of the map is lost without
+	// it when two workers store their answer at the same time.
+	mu   sync.Mutex
+	file string
 }
 
 // NewRDNS creates a new RDNS cache instance.
@@ -43,6 +47,9 @@ func (c *RDNS) Get(key string) (string, bool) {
 
 // Set stores a successful lookup result in the cache.
 func (c *RDNS) Set(key, value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	old := c.valid.Load()
 	// Check if already exists (fast path)
 	if _, ok := (*old)[key]; ok {
@@ -112,6 +119,9 @@ func (c *RDNS) Persist() error {
 
 // Prune removes entries from the cache that are no longer valid.
 func (c *RDNS) Prune(domains []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	old := c.valid.Load()
 	newMap := make(map[string]string, len(*old))
 

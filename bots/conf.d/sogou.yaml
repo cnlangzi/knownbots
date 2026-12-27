@@ -2,8 +2,11 @@
 # https://www.sogou.com/docs/help/webmasters.htm#04
 # Verification: RDNS (no official IP list available)
 kind: SearchEngine
+category: search_engine
 name: sogou
+vendor: "Sogou"
 ua: "Sogou"
 domains:
   - "sogou.com"
 rdns: true
+sample: "112.86.225.199"
