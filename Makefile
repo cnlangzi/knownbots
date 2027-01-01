@@ -1,4 +1,4 @@
-.PHONY: test test-short test-integration bench fmt vet all
+.PHONY: test test-short test-integration bench fmt vet all bots-check bots-sync
 
 # Go commands
 GOCMD = go
@@ -44,3 +44,11 @@ bench:
 bench-output:
 	@echo "Running benchmarks..."
 	$(GOBENCH) -bench=. -benchmem -cpu=1,4,8 -timeout 120s > benchmark_output.txt
+
+# Verify that bots/conf.d matches knownbots-rust main (network required)
+bots-check:
+	@./scripts/check-bots.sh
+
+# Sync bots/conf.d verbatim from knownbots-rust main (network required)
+bots-sync:
+	@./scripts/sync-bots.sh

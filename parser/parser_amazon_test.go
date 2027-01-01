@@ -111,12 +111,20 @@ func TestIntegration_AmazonBot(t *testing.T) {
 		t.Error("AmazonBot IP list should not be empty")
 	}
 
-	// Verify all results are valid IPv4 prefixes
+	// The lists carry both address families: every parsed prefix has to be
+	// valid, IPv4 and IPv6 alike.
+	ipv4, ipv6 := 0, 0
 	for _, prefix := range result {
-		if !prefix.Addr().Is4() {
-			t.Errorf("expected IPv4 prefix, got %v", prefix)
+		if !prefix.IsValid() {
+			t.Errorf("expected a valid prefix, got %v", prefix)
+			continue
+		}
+		if prefix.Addr().Is4() {
+			ipv4++
+		} else {
+			ipv6++
 		}
 	}
 
-	t.Logf("AmazonBot: parsed %d prefixes", len(result))
+	t.Logf("AmazonBot: parsed %d prefixes (%d IPv4, %d IPv6)", len(result), ipv4, ipv6)
 }

@@ -1,6 +1,0 @@
-# GNU Wget command-line tool
-# Default User-Agent: Wget/x.x.x
-# https://www.gnu.org/software/wget/
-kind: Scraper
-name: wget
-ua: "Wget"

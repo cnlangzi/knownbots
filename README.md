@@ -21,7 +21,7 @@
 - **Zero-allocation hot paths** using `netip.Prefix` for IP matching
 - **Byte-level indexing** for a fast bot lookup (the longest marker that matches wins)
 - **Copy-on-Write caching** optimized for read-heavy workloads (1-20 writes/day)
-- **Embedded bots** - 104 built-in configs compiled into binary (no file I/O at startup)
+- **Embedded bots** - 80 built-in configs compiled into binary (no file I/O at startup)
 - **Optional UA classification** - Disabled by default for maximum performance
 - **Logging control** - Disable log output via `knownbots.EnableLog = false`
 
@@ -35,7 +35,7 @@
 - **Persistent RDNS cache** survives restarts (file-based storage)
 - **Background scheduler** automatically refreshes IP ranges from official URLs
 - **Graceful degradation** (cache persistence failures don't affect runtime)
-- **Comprehensive tests** with benchmarks for the 104-configuration registry
+- **Comprehensive tests** with benchmarks for the 80-configuration registry
 
 ### 🌍 Extensible
 - **YAML-based configuration** for easy bot additions (no code changes)
@@ -292,7 +292,7 @@ A vendor that fails is logged and keeps the address space its bot had.
 
 ## Performance
 
-### Benchmarks (104 configurations, Intel i7-3537U @ 2.00GHz)
+### Benchmarks (80 configurations, Intel i7-3537U @ 2.00GHz)
 
 Measured with `go test -bench=. -benchmem`:
 
@@ -440,26 +440,49 @@ if result.IsBot && result.Status != knownbots.StatusVerified {
 
 ## Supported Bots (Built-in Configs)
 
-The module ships **104 built-in configurations**, the union of the reference
-registry and the crawlers only this module knows:
+The module ships **80 built-in configurations**. They are a verbatim copy of
+the [`conf.d/`](https://github.com/cnlangzi/knownbots-rust/tree/main/conf.d)
+directory of [`cnlangzi/knownbots-rust`](https://github.com/cnlangzi/knownbots-rust)
+on branch `main`, which is the source of truth for the built-in registry:
 
-- **Search engines**: Googlebot, Bingbot, DuckDuckBot, YandexBot, Baiduspider,
-  SeznamBot, MojeekBot, Yandex, Sogou, Yeti, YouBot
-- **AI**: GPTBot, ChatGPT-User, OAI-SearchBot, OAI-AdsBot, ClaudeBot,
-  Claude-SearchBot, Claude-User, PerplexityBot, Perplexity-User, MistralAI-User,
-  MistralAI-Index, Amazonbot, Amzn-SearchBot, Amzn-User, Bytespider, KimiBot,
-  Google-GeminiNotebook, Google-CloudVertexBot
-- **Social media**: Twitterbot, Pinterestbot, Discordbot, TelegramBot, Slackbot,
-  Redditbot, LinkedInBot, WhatsApp, facebookexternalhit, Meta-ExternalAgent
-- **Monitoring**: UptimeRobot, Pingdom, HetrixTools, Sitebulb, SplitsignalBot
-- **Security**: CensysInspect, SiteAuditBot, SEOkicks
-- **HTTP client libraries**: python-requests, php-curl, ruby-net-http, go-resty,
-  got, node-fetch, colly, okhttp, axios, Apache-HttpClient, Go-http-client,
-  Ruby-Faraday, Python/aiohttp, Google-Extended, surf, reqwest, Python/httpx,
-  GuzzleHttp, Wget, Scrapy, Chrome-Lighthouse
-- **Webhooks**: GitHub, Stripe, Cloudflare-AlwaysOnline
+- **Search engines**: Applebot, Baiduspider, Bingbot, DuckDuckBot, FeedFetcher,
+  Googlebot, Google-InspectionTool, GoogleOther, GoogleProducer, MojeekBot,
+  SeznamBot, ShapBot, Sogou, YandexBot, Yeti, YouBot
+- **AI assistants**: Amzn-SearchBot, Amzn-User, ChatGPT-User, Claude-SearchBot,
+  Claude-User, DuckAssistBot, Google-Agent, Google-CloudVertexBot,
+  Google-GeminiNotebook, Google-Pinpoint, Google-Read-Aloud, Kimi-SearchBot,
+  Kimi-User, Meta-ExternalFetcher, Meta-WebIndexer, MistralAI-Index,
+  MistralAI-User, OAI-SearchBot, Perplexity-User
+- **AI training**: Amazonbot, Bytespider, CCBot, ClaudeBot, GPTBot, HySpider,
+  KimiBot, Meta-ExternalAgent, PerplexityBot, PetalBot
+- **SEO**: AhrefsBot, DataForSeoBot, Google-Storebot, MJ12bot, SemrushBot,
+  SemrushBot-BA, SemrushBot-SI, SemrushBot-SWA, SEOkicks, SiteAuditBot,
+  Sitebulb, SplitSignalBot
+- **Social media**: Discordbot, facebookexternalhit, Google-CWS,
+  GoogleMessages, LinkedInBot, Pinterestbot, redditbot, Slackbot, TelegramBot,
+  Twitterbot, WhatsApp
+- **Monitoring**: AdsBot, AdsBot-Google-Mobile, APIs-Google,
+  Cloudflare-Healthchecks, Google-Site-Verification, HetrixTools,
+  Mediapartners-Google, OAI-AdsBot, Pingdom, UptimeRobot
+- **Security**: CensysInspect, Google-Safety
 
-**Need more bots?** Add YAML configs to `bots/conf.d/` - no code changes required!
+Do not edit files in `bots/conf.d/` by hand: the directory is synced from the
+source of truth. To update the built-in definitions:
+
+```bash
+make bots-sync
+```
+
+To check that `bots/conf.d/` matches the source of truth (the same check runs
+in CI on pushes, pull requests, a daily schedule and manual dispatch):
+
+```bash
+make bots-check
+```
+
+**Need more bots?** A removed or missing bot can be re-added through
+`<root>/conf.d/` (default `./bots/conf.d/`) - no code changes required. Custom
+definitions override built-ins with the same name.
 
 See [`bots/conf.d/googlebot.yaml`](bots/conf.d/googlebot.yaml) for configuration examples.
 
@@ -514,7 +537,7 @@ RDNS cache sees 1-20 new IPs per day but 1000s of reads per second (99.99% read 
 - Simple implementation (vs lock-free data structures)
 
 ### Why byte-level index?
-A linear scan of the registry grows with the number of configurations. The single-character index holds the bots whose marker starts with the byte of the position, sorted by the descending length of their marker, so the scan of a User-Agent stops at the first position that matches and the longest marker wins. The index costs a few kilobytes for the 104 configurations of the registry.
+A linear scan of the registry grows with the number of configurations. The single-character index holds the bots whose marker starts with the byte of the position, sorted by the descending length of their marker, so the scan of a User-Agent stops at the first position that matches and the longest marker wins. The index costs a few kilobytes for the 80 configurations of the registry.
 
 ### Why Bot method encapsulation?
 IP and ASN lifecycle operations (load, refresh, persist) are shared between initialization and the background scheduler. Encapsulating these as `Bot` methods:
@@ -533,7 +556,10 @@ func (b *Bot) refreshASN(store *asn.Store)     // Refresh ASN prefixes from API
 
 ## Adding New Bots
 
-Adding a new bot requires **no code changes** - just create a YAML configuration file.
+Adding a custom bot requires **no code changes** - just create a YAML
+configuration file in `<root>/conf.d/` (default `./bots/conf.d/`). The built-in
+list itself is synced from the source of truth `cnlangzi/knownbots-rust`; see
+`make bots-sync` and `make bots-check` above.
 
 ### Step 1: Choose Verification Method
 
@@ -545,7 +571,7 @@ Adding a new bot requires **no code changes** - just create a YAML configuration
 
 ### Step 2: Create Configuration File
 
-Create `bots/conf.d/newbot.yaml`:
+Create `<root>/conf.d/newbot.yaml`:
 
 ```yaml
 # Case 1: Bot with official JSON IP list (RECOMMENDED)
@@ -756,7 +782,7 @@ Contributions are welcome! Whether you want to add new bots, fix bugs, or improv
 
 ### Ways to Contribute
 
-1. **Add new bot configurations** - Most contributions are just YAML files in `bots/conf.d/`
+1. **Add new bot configurations** - Custom definitions live in `<root>/conf.d/`; built-in additions belong in the source of truth [`cnlangzi/knownbots-rust`](https://github.com/cnlangzi/knownbots-rust)
 2. **Fix parser issues** - Handle new or different IP list formats
 3. **Improve documentation** - Fix typos, clarify instructions, add examples
 4. **Report bugs** - Open issues with minimal reproduction steps
@@ -766,7 +792,7 @@ Contributions are welcome! Whether you want to add new bots, fix bugs, or improv
 
 1. **Fork the repository** on GitHub
 2. **Create a feature branch**: `git checkout -b add-newbot`
-3. **Add your bot configuration** to `bots/conf.d/newbot.yaml`
+3. **Add your bot configuration** to `<root>/conf.d/newbot.yaml` (built-in additions are synced from the source of truth with `make bots-sync`)
 4. **Test your changes**:
    ```bash
    go test -short ./...

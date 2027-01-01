@@ -106,6 +106,78 @@ func TestRefreshUnionsTheDeclaredRanges(t *testing.T) {
 	}
 }
 
+// TestCustomPrefixesSurviveEveryPath checks that the ranges a definition
+// declares are part of the address space after the initial build, after a
+// cached ips.txt load, after a successful refresh and after a refresh that
+// yields no prefixes.
+func TestCustomPrefixesSurviveEveryPath(t *testing.T) {
+	requests := 0
+	list := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if requests == 1 {
+			_, _ = w.Write([]byte("198.51.100.0/24\n"))
+			return
+		}
+		// A response without any usable prefix.
+		_, _ = w.Write([]byte("<html><body>no addresses here</body></html>"))
+	}))
+	defer list.Close()
+
+	config := "name: custombot\nua: \"CustomBot\"\nparser: txt\nurls:\n  - \"" + list.URL + "/ips.txt\"\ncustom:\n  - \"192.0.2.0/24\"\n"
+
+	bot, err := buildBot([]byte(config))
+	if err != nil {
+		t.Fatalf("failed to build the bot: %v", err)
+	}
+	if bot == nil {
+		t.Fatal("the definition builds no bot")
+	}
+
+	// The initial build carries the declared range.
+	if !bot.ContainsIP("192.0.2.1") {
+		t.Error("the declared range is missing after the initial build")
+	}
+
+	// A cached ips.txt is merged with the declared range.
+	cached, err := buildBot([]byte(config))
+	if err != nil {
+		t.Fatalf("failed to build the cached bot: %v", err)
+	}
+	if cached == nil {
+		t.Fatal("the cached definition builds no bot")
+	}
+	cachePath := filepath.Join(t.TempDir(), "ips.txt")
+	if err := os.WriteFile(cachePath, []byte("203.0.113.0/24\n"), 0644); err != nil {
+		t.Fatalf("failed to write the cache: %v", err)
+	}
+	cached.initIPs(cachePath)
+	if !cached.ContainsIP("192.0.2.1") {
+		t.Error("the declared range is missing after a cached ips.txt load")
+	}
+	if !cached.ContainsIP("203.0.113.1") {
+		t.Error("the cached range is missing after a cached ips.txt load")
+	}
+
+	// A successful refresh unions the downloaded ranges with the declared ones.
+	root := t.TempDir()
+	bot.refreshIPs(context.Background(), list.Client(), root)
+	if !bot.ContainsIP("192.0.2.1") {
+		t.Error("the declared range is missing after a refresh")
+	}
+	if !bot.ContainsIP("198.51.100.1") {
+		t.Error("the downloaded range is missing after a refresh")
+	}
+
+	// A refresh whose response yields no prefixes keeps the previous set.
+	bot.refreshIPs(context.Background(), list.Client(), root)
+	if !bot.ContainsIP("192.0.2.1") {
+		t.Error("the declared range is gone after a refresh without prefixes")
+	}
+	if !bot.ContainsIP("198.51.100.1") {
+		t.Error("the downloaded range is gone after a refresh without prefixes")
+	}
+}
+
 // TestRefreshPersistsTheDownloadedRangesOnly checks that the cache of a bot
 // holds the ranges the list holds, not the union with the declared ranges.
 //
