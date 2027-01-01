@@ -7,46 +7,27 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOCAL_DIR="$ROOT/bots/conf.d"
-SOURCE_URL="https://codeload.github.com/cnlangzi/knownbots-rust/tar.gz/refs/heads/main"
-ATTEMPTS=3
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-archive="$work/rust.tar.gz"
-downloaded=0
-for attempt in $(seq 1 "$ATTEMPTS"); do
-	if curl -fsSL --connect-timeout 20 --max-time 120 -o "$archive" "$SOURCE_URL"; then
-		downloaded=1
-		break
-	fi
-	if [ "$attempt" -lt "$ATTEMPTS" ]; then
-		echo "sync-bots: download failed (attempt $attempt/$ATTEMPTS), retrying..." >&2
-		sleep 1
-	fi
-done
+# shellcheck source=scripts/fetch-upstream.sh
+source "$ROOT/scripts/fetch-upstream.sh"
 
-if [ "$downloaded" -ne 1 ]; then
-	echo "sync-bots: failed to download the reference registry from $SOURCE_URL after $ATTEMPTS attempts" >&2
-	exit 1
-fi
-
-if ! tar -xzf "$archive" -C "$work"; then
-	echo "sync-bots: failed to extract the reference registry" >&2
+if ! upstream="$(fetch_upstream "sync-bots" "$work")"; then
 	exit 1
 fi
 
 shopt -s nullglob
-candidates=("$work"/*/conf.d)
+yamls=("$upstream"/*.yaml)
 shopt -u nullglob
-if [ "${#candidates[@]}" -ne 1 ]; then
-	echo "sync-bots: expected one conf.d directory in the reference archive" >&2
+if [ "${#yamls[@]}" -eq 0 ]; then
+	echo "sync-bots: the upstream conf.d holds no YAML definition; aborting" >&2
 	exit 1
 fi
-upstream="${candidates[0]}"
 
 rm -rf "$LOCAL_DIR"
 mkdir -p "$LOCAL_DIR"
 cp -a "$upstream/." "$LOCAL_DIR/"
 
-echo "sync-bots: bots/conf.d synced from $SOURCE_URL"
+echo "sync-bots: bots/conf.d synced from the reference registry"
