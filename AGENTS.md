@@ -124,7 +124,7 @@ This ensures accurate, up-to-date information from official sources.
   - `rdns.go` - RDNS cache implementation
   - `lru.go` - LRU cache for failed lookups
 - `bots/`: Configuration for known bots (embedded in binary)
-  - `conf.d/`: YAML configuration files for individual bots (57 built-in bots)
+  - `conf.d/`: YAML configuration files for individual bots (80 built-in bots, synced verbatim from knownbots-rust)
 - `parser/`: IP range parser implementations.
   - `parser.go` - Parser interface and registry
   - `parser_google.go` - Google-style JSON parser (ipv4Prefix/ipv6Prefix)
@@ -141,9 +141,18 @@ This ensures accurate, up-to-date information from official sources.
 
 Bot definitions are stored in YAML files within `bots/conf.d/` and embedded in the binary.
 
-**Built-in Bots**: The library includes 57 built-in bot configurations (Googlebot, Bingbot, GPTBot, etc.) that are embedded via `go:embed` and loaded automatically.
+**Built-in Bots**: The library includes 80 built-in bot configurations (Googlebot, Bingbot, GPTBot, etc.) that are embedded via `go:embed` and loaded automatically.
 
-**Custom Bots**: Users can add custom bots by placing YAML files in their own `./bots/conf.d/` directory. Custom bots override built-in bots with the same name.
+**Source of Truth**: `bots/conf.d/` is a verbatim copy of the `conf.d/` directory of [`cnlangzi/knownbots-rust`](https://github.com/cnlangzi/knownbots-rust) on branch `main` — that repository is the source of truth for the built-in list. Do not edit files in `bots/conf.d/` by hand; rust-only keys (`category`, `vendor`, `sample`) are preserved in the files and ignored by the decoder.
+
+```bash
+make bots-sync   # replace bots/conf.d verbatim from knownbots-rust main
+make bots-check  # fail when bots/conf.d differs from knownbots-rust main
+```
+
+`make bots-check` runs `scripts/check-bots.sh`; CI runs it on pushes and pull requests to `main`/`master`, on a daily schedule and on `workflow_dispatch`. It is not part of `go test`.
+
+**Custom Bots**: Users can add custom bots by placing YAML files in their own `<root>/conf.d/` directory (default `./bots/conf.d/`). Custom bots override built-in bots with the same name, and a removed bot can be re-added this way.
 
 Each bot configuration file should define:
 
@@ -162,7 +171,7 @@ rdns: false               # Enable RDNS verification (default: false, use URLs i
 ### Configuration Loading
 
 The `Load()` function:
-1. Loads all 57 built-in bots from embedded configuration files
+1. Loads all 80 built-in bots from embedded configuration files
 2. Loads custom bots from `./bots/conf.d/` (if directory exists)
 3. Custom bots override built-in bots with the same name (with a warning log)
 

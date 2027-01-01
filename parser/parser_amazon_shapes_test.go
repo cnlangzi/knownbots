@@ -42,6 +42,29 @@ func TestAmazonParserReadsEveryListShape(t *testing.T) {
 			expected: []netip.Prefix{netip.MustParsePrefix("2600::/32")},
 		},
 		{
+			name:  "a document carries both spellings of the search list",
+			input: `<html><script>{"prefixes":[{"ip_prefix":"3.82.67.224/32"},{"ipv6_prefix":"2600:1::/32"},{"ip_prefix":"3.82.67.225/32"}]}</script></html>`,
+			expected: []netip.Prefix{
+				netip.MustParsePrefix("3.82.67.224/32"),
+				netip.MustParsePrefix("2600:1::/32"),
+				netip.MustParsePrefix("3.82.67.225/32"),
+			},
+		},
+		{
+			name:  "a document carries both spellings of the user list",
+			input: `<html><script>{"prefixes":[{"ipv4Prefix":"100.24.86.21"},{"ipv6Prefix":"2600:2::/32"},{"ipv4Prefix":"100.24.86.22"}]}</script></html>`,
+			expected: []netip.Prefix{
+				netip.MustParsePrefix("100.24.86.21/32"),
+				netip.MustParsePrefix("2600:2::/32"),
+				netip.MustParsePrefix("100.24.86.22/32"),
+			},
+		},
+		{
+			name:     "a malformed entry is skipped",
+			input:    `<html><script>{"prefixes":[{"ip_prefix":"not-a-prefix"},{"ipv6_prefix":"2600::/32"}]}</script></html>`,
+			expected: []netip.Prefix{netip.MustParsePrefix("2600::/32")},
+		},
+		{
 			name:     "the page carries the list of the vendor",
 			input:    `<html><script>{"meta": {"version": "1.2"}, "prefixes": [{"ipv4Prefix":"3.81.245.0/24"}]}</script></html>`,
 			expected: []netip.Prefix{netip.MustParsePrefix("3.81.245.0/24")},

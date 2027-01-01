@@ -1,6 +1,0 @@
-# Node.js axios HTTP client
-# Default User-Agent: axios/x.x.x
-# https://axios-http.com/
-kind: Scraper
-name: axios
-ua: "axios"

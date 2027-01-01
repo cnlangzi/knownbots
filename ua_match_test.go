@@ -44,9 +44,19 @@ func TestFindBotByUAPrefersTheLongestMarker(t *testing.T) {
 			want: "semrushbot-si",
 		},
 		{
+			name: "the swa bot wins over the semrush bot",
+			ua:   "Mozilla/5.0 (compatible; SemrushBot-SWA; +http://www.semrush.com/bot.html)",
+			want: "semrushbot-swa",
+		},
+		{
 			name: "the backlink bot wins over the semrush bot",
 			ua:   "Mozilla/5.0 (compatible; SemrushBot-BA; +http://www.semrush.com/bot.html)",
 			want: "semrushbot-ba",
+		},
+		{
+			name: "the ads bot matches its own marker",
+			ua:   "Mozilla/5.0 (compatible; AdsBot-Google; +http://www.google.com/adsbot.html)",
+			want: "adsbot",
 		},
 		{
 			name: "the google crawler wins over the google inspection tool",
@@ -103,6 +113,8 @@ func TestFindBotByUAKeepsTheMarkerRules(t *testing.T) {
 	}{
 		{"the wrong case does not match", "Mozilla/5.0 (compatible; googlebot/2.1)", false},
 		{"a longer word does not match", "MyGooglebot/1.0", false},
+		{"a marker with a suffix does not match", "GooglebotPro/1.0", false},
+		{"the empty User-Agent matches nothing", "", false},
 		{"the official marker matches", "Mozilla/5.0 (compatible; Googlebot/2.1)", true},
 	}
 
@@ -113,6 +125,35 @@ func TestFindBotByUAKeepsTheMarkerRules(t *testing.T) {
 				t.Errorf("findBotByUA(%q) matched %v, want %v", tt.ua, bot != nil, tt.want)
 			}
 		})
+	}
+}
+
+// TestFindBotByUATieBreaksByName checks that two markers of the same length
+// are decided by the lexicographically smallest name, regardless of the order
+// of the registry.
+func TestFindBotByUATieBreaksByName(t *testing.T) {
+	orders := [][]*Bot{
+		{
+			{Name: "zbot", UA: "Alpha"},
+			{Name: "abot", UA: "Bravo"},
+		},
+		{
+			{Name: "abot", UA: "Bravo"},
+			{Name: "zbot", UA: "Alpha"},
+		},
+	}
+
+	for i, bots := range orders {
+		v := &Validator{}
+		v.setBots(bots)
+
+		bot := v.findBotByUA("Alpha-Bravo")
+		if bot == nil {
+			t.Fatalf("order %d: no bot matches Alpha-Bravo", i)
+		}
+		if bot.Name != "abot" {
+			t.Errorf("order %d: Alpha-Bravo matches %q, want the smallest name abot", i, bot.Name)
+		}
 	}
 }
 
